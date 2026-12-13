@@ -92,7 +92,8 @@ fn main() {
         if source.is_none() {
             if cfg!(feature = "embed-model") {
                 source = Some(Source::LocalPath(
-                    PathBuf::from("../models")
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("models")
                         .join(format!("rnnoise_data-{LAST_MODEL_VERSION}.tar.gz")),
                 ))
             }
