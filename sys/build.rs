@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::bail;
 
-fn download_model(archive_path: &Path, model_name: &str) -> anyhow::Result<()> {
+fn download_model(dst: &Path, model_name: &str) -> anyhow::Result<()> {
     println!("Downloading {model_name}");
 
     let url = format!("https://media.xiph.org/rnnoise/models/{model_name}.tar.gz");
@@ -19,13 +19,13 @@ fn download_model(archive_path: &Path, model_name: &str) -> anyhow::Result<()> {
     }
 
     let bytes = response.bytes()?;
-    fs::write(archive_path, &bytes)?;
+    fs::write(dst, &bytes)?;
 
     Ok(())
 }
 
-fn unpack(tar: &Path, dst: &Path) -> anyhow::Result<()> {
-    let tar_gz = fs::File::open(tar)?;
+fn unpack(src: &Path, dst: &Path) -> anyhow::Result<()> {
+    let tar_gz = fs::File::open(src)?;
     let decoder = flate2::read::GzDecoder::new(tar_gz);
     let mut archive = tar::Archive::new(decoder);
 
@@ -51,7 +51,14 @@ fn main() {
 
         cfg.include("include_runtime_model");
     } else {
-        let model_path = match env::var("RNNOISE_MODEL_PATH") {
+        enum Source {
+            LocalPath(PathBuf),
+            DownloadVersion(String),
+        }
+
+        let mut source = None;
+
+        match env::var("RNNOISE_MODEL_PATH") {
             Ok(value) => {
                 if !value.ends_with("tar.gz") {
                     panic!("RNNOISE_MODEL_PATH doesn't end with tar.gz");
@@ -62,55 +69,72 @@ fn main() {
                     panic!("RNNOISE_MODEL_PATH value doesn't exist");
                 }
 
-                Some(path)
+                source = Some(Source::LocalPath(path));
             }
-            Err(env::VarError::NotPresent) => None,
+            Err(env::VarError::NotPresent) => {}
             Err(err) => {
                 panic!("Invalid RNNOISE_MODEL_PATH: {err}");
             }
         };
 
-        let model_name = if let Some(model_path) = &model_path {
-            model_path
+        if source.is_none() {
+            match env::var("RNNOISE_MODEL") {
+                Ok(value) => {
+                    source = Some(Source::DownloadVersion(value));
+                }
+                Err(env::VarError::NotPresent) => {}
+                Err(err) => {
+                    panic!("Invalid RNNOISE_MODEL: {err}");
+                }
+            };
+        }
+
+        if source.is_none() {
+            if cfg!(feature = "embed-model") {
+                source = Some(Source::LocalPath(
+                    PathBuf::from("../models")
+                        .join(format!("rnnoise_data-{LAST_MODEL_VERSION}.tar.gz")),
+                ))
+            }
+        }
+
+        if source.is_none() {
+            source = Some(Source::DownloadVersion(LAST_MODEL_VERSION.to_string()));
+        }
+
+        let source = source.unwrap();
+
+        let model_name = match &source {
+            Source::LocalPath(model_path) => model_path
                 .file_name()
                 .unwrap()
                 .to_str()
                 .unwrap()
                 .strip_suffix("tar.gz")
                 .unwrap()
-                .to_string()
-        } else {
-            // let model_version = fs::read_to_string("rnnoise/model_version")
-            //     .unwrap()
-            //     .trim()
-            //     .to_string();
-
-            let last_model_version = match env::var("RNNOISE_MODEL") {
-                Ok(value) => value,
-                Err(env::VarError::NotPresent) => LAST_MODEL_VERSION.to_string(),
-                Err(err) => {
-                    panic!("Invalid RNNOISE_MODEL: {err}");
-                }
-            };
-
-            format!("rnnoise_data-{last_model_version}")
+                .to_string(),
+            Source::DownloadVersion(version) => {
+                format!("rnnoise_data-{version}")
+            }
         };
 
-        let extracted_archive_path = dst.join(&model_name);
-
+        let unpacked_archive_path = dst.join(&model_name);
         let archive_path = dst.join(format!("{model_name}.tar.gz"));
 
-        if !extracted_archive_path.exists() {
-            if let Some(model_path) = &model_path {
-                unpack(model_path, &extracted_archive_path).unwrap();
-            } else {
-                download_model(&archive_path, &model_name).unwrap();
-                unpack(&archive_path, &extracted_archive_path).unwrap();
+        if !unpacked_archive_path.exists() {
+            match source {
+                Source::LocalPath(model_path) => {
+                    unpack(&model_path, &unpacked_archive_path).unwrap();
+                }
+                Source::DownloadVersion(model_name) => {
+                    download_model(&archive_path, &model_name).unwrap();
+                    unpack(&archive_path, &unpacked_archive_path).unwrap();
+                }
             }
         }
 
-        cfg.include(extracted_archive_path.join("src"));
-        cfg.file(extracted_archive_path.join("src/rnnoise_data.c"));
+        cfg.include(unpacked_archive_path.join("src"));
+        cfg.file(unpacked_archive_path.join("src/rnnoise_data.c"));
     }
 
     cfg.include("rnnoise/include");
