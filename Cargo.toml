@@ -26,7 +26,6 @@ authors.workspace = true
 [workspace.dependencies]
 
 [features]
-default = ["embed-model"]
 runtime-model = ["rnnoise2-sys/runtime-model"]
 embed-model = ["rnnoise2-sys/embed-model"]
 
